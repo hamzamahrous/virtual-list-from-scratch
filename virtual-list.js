@@ -1,4 +1,4 @@
-import { intersectionObserver } from "../utils/observer.js";
+import { intersectionObserver } from "./utils/observer.js";
 
 /**
  * Standard Margin between cards

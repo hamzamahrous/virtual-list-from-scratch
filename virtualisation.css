@@ -1,0 +1,9 @@
+#virtual-list {
+  position: relative;
+}
+
+.card {
+  position: absolute;
+  left: 0;
+  right: 0;
+}

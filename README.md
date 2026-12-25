@@ -6,9 +6,10 @@ A virtual list in vanilla JavaScript. It shows 100 entries with only 20 cards in
 
 ## How it works
 
-- **When to load:** one `IntersectionObserver` watches a marker above the list and a marker below it. The demo leaves both visible on purpose.
+- **When to load:** an `IntersectionObserver` watches a marker above the list, and another watches a marker below it. The demo leaves both markers visible on purpose. Only one load runs at a time.
 - **What to load:** `start` and `end` track which pages are on screen.
 - **Recycling:** the first two pages create 20 cards. After that, the 10 cards furthest behind the scroll get the new page's data and move to the other end of the pool.
+- **Scrolling back:** loaded pages stay in memory, so going back up doesn't wait for the network. Only the DOM stays small.
 - **Positioning:** cards are `position: absolute` and placed with `transform: translateY()`. Each position comes from the neighbour's position and measured height, so cards can have different heights.
 
 ## Usage
@@ -18,7 +19,7 @@ import { VirtualList } from "./virtual-list.js";
 
 const list = new VirtualList(document.body, {
   pageSize: 10,
-  getPage: (page) => fetchPage(page), // Promise of an array, [] when there is no more data
+  getPage: (page) => fetchPage(page), // Promise of an array, fewer than pageSize items (or []) means the end
   getTemplate: (item) => createCard(item), // returns a new element
   updateTemplate: (item, element) => updateCard(item, element), // reuses an element
 });
@@ -34,12 +35,12 @@ JavaScript modules don't load from `file://`, so use any local server:
 npx serve
 ```
 
-## Known issues
+## Known limits
 
-- Reaching one marker while the other is still loading can show the wrong page.
-- A last page with fewer than `pageSize` items breaks recycling.
-- Very fast scrolling can show empty space until the data arrives.
-- Text edited inside a card is lost when the card is recycled.
+- Scrolling down faster than the data arrives stops at the last loaded card until the next page is ready.
+- Loaded pages are never dropped from memory, so a very long list would need a limit.
+- Edits are kept in memory only. Reloading the page resets them.
+- If a load fails, it is retried only when you scroll away from the marker and back.
 
 ## Credits
 

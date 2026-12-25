@@ -10,7 +10,7 @@
         <h3 class="card__title"></h3>
         <div class="card__body">
           <div class="card__body__image"></div>
-          <section class="card__body__content" contenteditable="true"></section>
+          <section class="card__body__content" contenteditable="plaintext-only"></section>
         </div>
       </article>
     </template>
@@ -26,6 +26,9 @@
       body: "Learning about virtualization",
     });
 
+    // Which entry each card shows right now
+    const shownData = new WeakMap();
+
     /**
      * @param datum {{ title: string, body: string}}
      * @param element {HTMLElement | null | undefined}
@@ -33,20 +36,26 @@
      */
     function createOrUpdateCard(datum, element) {
       if (element) {
-        updateData(element, datum.title, datum.body);
+        updateData(element, datum);
         return element;
       } else {
         const newCard = template.content.cloneNode(true).firstElementChild;
-        updateData(newCard, datum.title, datum.body);
+        updateData(newCard, datum);
+        // Save edits to the entry, so they are still there after recycling
+        const bodyElement = newCard.querySelector(".card__body__content");
+        bodyElement.addEventListener("input", () => {
+          shownData.get(newCard).body = bodyElement.textContent;
+        });
         return newCard;
       }
     }
 
-    function updateData(element, title, body) {
+    function updateData(element, datum) {
+      shownData.set(element, datum);
       const titleElement = element.querySelector(".card__title");
       const bodyElement = element.querySelector(".card__body__content");
-      titleElement.textContent = title;
-      bodyElement.textContent = body;
+      titleElement.textContent = datum.title;
+      bodyElement.textContent = datum.body;
     }
 
     const list = new VirtualList(container, {

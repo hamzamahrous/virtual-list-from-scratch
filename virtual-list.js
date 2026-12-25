@@ -7,6 +7,12 @@ import { intersectionObserver } from "./utils/observer.js";
 const MARGIN = 16;
 
 /**
+ * How far outside the visible area a marker already triggers a load, in pixels
+ * @type {number}
+ */
+const PRELOAD = 200;
+
+/**
  * Returns top and bottom observer elements
  * @returns {[HTMLElement,HTMLElement]}
  */
@@ -79,6 +85,9 @@ export class VirtualList {
     this.end = 0;
     this.pool = [];
     this.poolLimit = props.pageSize * 2;
+    this.pages = []; // data of every loaded page
+    this.pageCount = Infinity; // unknown until the last page is reached
+    this.isLoading = false;
   }
 
   /**
@@ -106,13 +115,23 @@ export class VirtualList {
    * @returns void
    */
   #effect() {
-    const observer = intersectionObserver(
-      getObservers(),
-      (entries) => this.#handleIntersectionObserver(entries),
-      {
-        root: getContainer(),
-        threshold: 0.2,
-      },
+    const [top, bottom] = getObservers();
+    const observe = (marker, rootMargin) =>
+      intersectionObserver(
+        [marker],
+        (entries) => this.#handleIntersectionObserver(entries),
+        { root: getContainer(), threshold: 0.2, rootMargin },
+      );
+
+    this.observers = [
+      // The huge bottom margin also catches a jump to above the first card
+      observe(top, `${PRELOAD}px 0px 1000000px 0px`),
+      observe(bottom, `0px 0px ${PRELOAD}px 0px`),
+    ];
+
+    // A card can grow while it is edited, so the cards below it have to move
+    getVirtualList().addEventListener("input", () =>
+      this.#updateElementsPosition("down"),
     );
   }
 
@@ -138,40 +157,45 @@ export class VirtualList {
   }
 
   async #handleBottomObserver() {
-    const data = await this.props.getPage(this.end++);
-    if (!data.length) {
-      this.end--;
-      return;
-    }
+    if (this.end >= this.pageCount) return;
 
-    const list = getVirtualList();
+    await this.#load(this.end, (data) => {
+      // An empty or short page means there is nothing after it
+      if (data.length < this.props.pageSize) {
+        this.pageCount = data.length ? this.end + 1 : this.end;
+      }
+      if (!data.length) return;
+      this.end++;
 
-    if (this.pool.length < this.poolLimit) {
-      const fragment = document.createDocumentFragment();
-      data.forEach((datum) => {
-        const template = this.props.getTemplate(datum);
-        this.pool.push(template);
-        fragment.appendChild(template);
-      });
-      list.appendChild(fragment);
-    } else {
-      this.start++;
-      const [toRecycle, unchanged] = [
-        this.pool.slice(0, this.props.pageSize),
-        this.pool.slice(this.props.pageSize),
-      ];
-      this.pool = unchanged.concat(toRecycle);
+      if (this.pool.length < this.poolLimit) {
+        const fragment = document.createDocumentFragment();
+        data.forEach((datum) => {
+          const template = this.props.getTemplate(datum);
+          this.pool.push(template);
+          fragment.appendChild(template);
+        });
+        getVirtualList().appendChild(fragment);
+      } else {
+        this.start++;
+        const [toRecycle, unchanged] = [
+          this.pool.slice(0, this.props.pageSize),
+          this.pool.slice(this.props.pageSize),
+        ];
+        this.pool = unchanged.concat(toRecycle);
 
-      this.#updateData(toRecycle, data);
-    }
+        this.#updateData(toRecycle, data);
+      }
 
-    this.#updateElementsPosition("down");
+      this.#updateElementsPosition("down");
+    });
   }
 
   async #handleTopObserver() {
-    if (this.start > 0) {
+    if (this.start === 0) return;
+
+    await this.#load(this.start - 1, (data) => {
+      this.start--;
       this.end--;
-      const data = await this.props.getPage(--this.start);
 
       const [unchanged, toRecycle] = [
         this.pool.slice(0, this.props.pageSize),
@@ -181,7 +205,37 @@ export class VirtualList {
       this.pool = toRecycle.concat(unchanged);
       this.#updateData(toRecycle, data);
       this.#updateElementsPosition("top");
+    });
+  }
+
+  /**
+   * Gets a page and passes it to `showPage`. Only one load runs at a time.
+   * Loaded pages are kept in memory, so scrolling back doesn't wait for them.
+   *
+   * @param page {number}
+   * @param showPage {(data: T[]) => void}
+   */
+  async #load(page, showPage) {
+    if (this.isLoading) return;
+    this.isLoading = true;
+    try {
+      this.pages[page] ??= await this.props.getPage(page);
+      showPage(this.pages[page]);
+    } finally {
+      this.isLoading = false;
     }
+    this.#recheckMarkers();
+  }
+
+  /**
+   * An observer only reports changes, so a marker that became visible during
+   * a load would be missed. Observing it again makes it report once more.
+   */
+  #recheckMarkers() {
+    getObservers().forEach((marker, index) => {
+      this.observers[index].unobserve(marker);
+      this.observers[index].observe(marker);
+    });
   }
 
   /**
@@ -193,7 +247,9 @@ export class VirtualList {
    */
   #updateData(elements, data) {
     elements.forEach((element, index) => {
-      this.props.updateTemplate(data[index], element);
+      // A short last page leaves some cards without data
+      element.hidden = index >= data.length;
+      if (!element.hidden) this.props.updateTemplate(data[index], element);
     });
   }
 
@@ -222,11 +278,23 @@ export class VirtualList {
         y(this.pool[i], newY);
         this.pool[i].style.transform = translateY(newY);
       }
+
+      // If heights changed since the first page was last shown, it no longer
+      // lands on 0. Move everything back, and the scroll with it.
+      const drift = y(this.pool[0]);
+      if (this.start === 0 && drift !== 0) {
+        this.pool.forEach((p) => {
+          y(p, y(p) - drift);
+          p.style.transform = translateY(y(p));
+        });
+        getContainer().scrollTop -= drift;
+      }
     }
 
     top.style.transform = translateY(y(this.pool[0]));
-    const lastCardY = y(this.pool[this.pool.length - 1]);
-    const lastCardH = this.pool[this.pool.length - 1].offsetHeight;
+    const lastCard = this.pool.findLast((p) => !p.hidden);
+    const lastCardY = y(lastCard);
+    const lastCardH = lastCard.offsetHeight;
     const bottomObserverY = lastCardY + MARGIN * 3 + lastCardH;
     bottom.style.transform = translateY(bottomObserverY);
   }
